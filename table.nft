@@ -1,0 +1,11 @@
+table ip zk8 {
+ set denied {
+  type ipv4_addr
+  flags timeout
+  timeout 5m
+ }
+ chain protect {
+  type filter hook input priority -10; policy accept;
+  iifname "kz8b" ip saddr @denied ip daddr 192.0.2.1 tcp dport 8088 counter drop
+ }
+}

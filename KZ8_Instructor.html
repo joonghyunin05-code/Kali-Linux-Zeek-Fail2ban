@@ -1,0 +1,45 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zeek × Fail2ban · 교수자</title><style>body{margin:auto;max-width:960px;padding:3%;font:16px/1.8 system-ui,sans-serif;background:#edf3f5;color:#183145}header,section,footer{padding:4%;margin:16px 0;background:white;border-radius:15px}header,pre{background:#0d283c;color:#fff}small{color:#75e0ce}h1{font-size:clamp(26px,4vw,44px);line-height:1.25}h2,b,a{color:#006d69}pre{padding:18px;overflow:auto;font:14px/1.6 monospace;border-radius:8px}aside{padding:16px;background:#e0f6ef;border-left:4px solid teal}nav a{padding:8px;display:inline-block}td,th{padding:9px;border-bottom:1px solid #cbd9df;text-align:left}table{width:100%}@media print{body{background:white;font-size:11pt}section{break-before:page}pre,header,small{white-space:pre-wrap;overflow-wrap:anywhere;color:black;background:white}nav{display:none}}</style><header><small>KALI LINUX　/　NETWORK DEFENSE　/　교수자용</small><h1>Zeek 알림에서 IP 차단과 해제까지</h1>8차시 × 50분　·　이론 120분　·　실습 및 평가 280분</header><nav><a href="#c1">1차시</a><a href="#c2">2차시</a><a href="#c3">3차시</a><a href="#c4">4차시</a><a href="#c5">5차시</a><a href="#c6">6차시</a><a href="#c7">7차시</a><a href="#c8">8차시</a></nav><section><h2>실습 지도</h2><table><tr><th>위치</th><th>역할</th></tr><tr><td>kz8c</td><td>192.0.2.2 시험 출발지와 .3 대조군</td></tr><tr><td>kz8s</td><td>192.0.2.1 TCP 8088 · HTTP 서버와 nftables INPUT</td></tr><tr><td>Kali 호스트</td><td>Zeek 분석과 독립 Fail2ban 인스턴스 zk8</td></tr></table><p>① veth에서 요청 수집 → ② PCAP별 Zeek 실행 → ③ notice.log JSON 검증 → ④ events.log 누적 → ⑤ Fail2ban polling → ⑥ 서버의 denied 집합 갱신 → ⑦ 새 HTTP 연결로 검증</p>기존 RHEL 10.10.10.40:8088로 보내던 요청을 격리 서버에서 재현한다. 관리 SSH나 원격 Docker 방화벽을 변경하지 않는다. 이 과정은 명령별 묶음 분석이며 상시 감시 서비스가 아니다. 마커는 실습 신호이며 공격의 증거로 단정할 수 없다.<aside>각 차시는 개념 15분, 명령 실행과 결과 비교 25분, 증거 정리 10분으로 진행한다. 5~6차시의 시간 제한 명령은 한 번에 실행한다. 차시 사이에 재부팅하지 않는다.</aside></section><section id="c1"><b>LESSON 01　/　50분　/　10점</b><h2>설치와 경계 확인</h2>기존 Kali의 관리 NIC와 실습 NIC를 기록한다. 설치 중 NAT 연결이 필요하다. Docker Engine이 있으면 docker.io 설치 줄은 생략한다. 호스트 zeek가 있으면 Docker 단계 전체를 생략한다.<pre>sudo apt update
+sudo apt install -y fail2ban nftables iproute2 curl jq tcpdump python3 unzip
+sudo apt install -y docker.io
+sudo systemctl enable --now docker
+sudo docker pull zeek/zeek:latest
+sudo docker run --rm --entrypoint zeek zeek/zeek:latest --version
+unzip KZ8_Key.zip
+cd KZ8
+ip -br addr
+ip netns list
+fail2ban-client --version
+sudo nft --version
+bash -n lab.sh</pre><p><b>판정 과제　</b>버전, 관리 주소, 기존 네임스페이스를 기록한다. kz8s 또는 kz8c가 이미 있으면 소유자를 확인하고 새 실습 VM을 사용한다.</p><aside><b>지도 및 예상 답안</b><br>호스트의 192.168.201.30과 10.10.10.30은 차단 대상에 포함되지 않는다. 패키지 설치로 기본 서비스가 시작될 수 있다. 기본 jail을 중지하거나 덮어쓰지 않는다.</aside></section><section id="c2"><b>LESSON 02　/　50분　/　10점</b><h2>보호 서버와 대조군 구성</h2>설정 파일을 읽고 up을 한 번 실행한다. veth 양 끝이 서로 다른 네트워크 네임스페이스에 놓인다. 별도 경로와 소켓으로 실습용 Fail2ban을 기동한다.<pre>cat table.nft jail.conf action.conf
+sudo bash lab.sh up
+sudo ip -n kz8s -br addr
+sudo ip -n kz8c route
+sudo ip netns exec kz8s ss -lnt
+sudo bash lab.sh baseline
+sudo bash lab.sh status</pre><p><b>판정 과제　</b>서버 리슨 주소와 두 HTTP 응답, denied 집합 초기값을 기록한다. 호스트의 nft 목록에 실습 테이블이 보이지 않는 이유를 설명한다.</p><aside><b>지도 및 예상 답안</b><br>192.0.2.1:8088 리슨, .2와 .3 모두 200, 집합은 비어 있다. 방화벽은 kz8s에 속한다. 기본 경로가 없는 /29 직결망이다. up 실패 시 로그를 확인한 후 down으로 정리한다.</aside></section><section id="c3"><b>LESSON 03　/　50분　/　10점</b><h2>Zeek 탐지와 입력 검증</h2>기존 마커 조건을 읽고 원본 URI와 응답 코드의 차이를 설명한다. bridge.py에서 허용하는 필드를 찾아 관리망 행의 거부 이유를 확인한다.<pre>cat marker.zeek
+cat bridge.py
+python3 test.py
+python3 -c &#x27;import time,json; print(json.dumps({&quot;ts&quot;:time.time(),&quot;uid&quot;:&quot;DEMO&quot;,&quot;note&quot;:&quot;Lab::Marker&quot;,&quot;id.orig_h&quot;:&quot;192.0.2.2&quot;,&quot;id.resp_h&quot;:&quot;192.0.2.1&quot;,&quot;id.resp_p&quot;:8088,&quot;proto&quot;:&quot;tcp&quot;}))&#x27; | python3 bridge.py</pre><p><b>판정 과제　</b>콘솔에만 출력한다. 올바른 행을 한 번 확인한 뒤 포트를 22로 바꿔 결과를 비교한다. 실습 events.log에 손으로 추가하지 않는다.</p><aside><b>지도 및 예상 답안</b><br>PASS 11개 검사. 날짜와 ZK8 src=192.0.2.2가 출력되며 포트 22는 출력이 없다. 90초 초과 및 미래 2초 초과를 거부한다. UID 중복 제거는 한 배치에만 적용되므로 파일을 재투입하지 않는다.</aside></section><section id="c4"><b>LESSON 04　/　50분　/　10점</b><h2>필터·시간창·예외 정책</h2>Fail2ban이 날짜를 추출한 후 정규식을 적용하는 과정을 확인한다. 아래 두 줄은 필터 시험 전용이다. action은 별도로 .2만 허용한다.<pre>cat filter.conf jail.conf
+printf &#x27;%s ZK8 src=192.0.2.2\n%s OTHER src=192.0.2.2\n&#x27; &quot;$(date &#x27;+%F %T&#x27;)&quot; &quot;$(date &#x27;+%F %T&#x27;)&quot; &gt; filter-test.log
+fail2ban-regex filter-test.log &quot;$PWD/filter.conf&quot; --print-all-matched
+sudo fail2ban-client -s /run/kz8/sock get zk8 maxretry
+sudo fail2ban-client -s /run/kz8/sock get zk8 findtime
+sudo fail2ban-client -s /run/kz8/sock get zk8 bantime</pre><p><b>판정 과제　</b>매치 수와 정책 세 값을 기록한다. 0초, 70초, 130초에 한 번씩 발생하면 차단되는지 판단한다.</p><aside><b>지도 및 예상 답안</b><br>2줄 중 1줄 매치. 3회·120초·60초. 130초에는 첫 사건이 창 밖에 있어 두 건만 유효하다. 정규식 단독으로는 IP 허용 범위를 제한하지 않는다.</aside></section><section id="c5"><b>LESSON 05　/　50분　/　20점</b><h2>임계값 직전과 자동 차단</h2>two와 one을 120초 안에 연속 실행한다. 두 명령은 새 PCAP을 각각 생성하고 Zeek 분석 후 허용된 줄만 자동 추가한다. one이 끝나면 즉시 다음 차시의 manual을 실행하고 기록은 이후에 분석한다.<pre>sudo bash lab.sh two
+sudo bash lab.sh one
+sudo bash lab.sh manual</pre><p><b>판정 과제　</b>two 출력에서 .2와 .3의 HTTP 코드를 비교한다. one의 Ban 목록, 원소, 타임아웃 종료 코드, drop 카운터와 manual 결과를 저장한다.</p><aside><b>지도 및 예상 답안</b><br>two에서는 2건, 차단 0건이다. 세 번째 마커 자체는 200일 수 있다. 이후 별도 요청에서 .2는 000 및 curl 28, .3은 200, counter는 1 이상이다. manual은 6차시 실험의 실행부다.</aside></section><section id="c6"><b>LESSON 06　/　50분　/　15점</b><h2>수동 해제와 증거 대조</h2>직전 블록에서 manual을 실행했다면 반복하지 않는다. manual은 fail2ban-client set zk8 unbanip 192.0.2.2를 전용 소켓으로 호출한다. 원소만 직접 지우면 상태가 어긋난다.<pre>sudo bash lab.sh status
+sudo bash lab.sh baseline
+sudo cat /run/kz8/events.log
+sudo grep -E &#x27;Found|Ban|Unban&#x27; /run/kz8/fail.log
+sudo find /run/kz8 -name notice.log -exec jq -c &#x27;[.ts,.uid,.note,.&quot;id.orig_h&quot;,.&quot;id.resp_p&quot;]&#x27; {} \;
+sudo tail /run/kz8/web.log</pre><p><b>판정 과제　</b>차단과 해제 시각을 비교한다. UID 하나를 골라 같은 batch 폴더의 http.log와 대조한다. 이때 60초 전에 직접 해제했는지 기록한다.</p><aside><b>지도 및 예상 답안</b><br>Ban 1회, Unban 1회, 현재 차단 0, 집합 비어 있음, 두 주소 200. 카운터는 누적되어도 정상이다. 해제 시기를 놓쳤다면 신규 실행에서 다시 증명한다.</aside></section><section id="c7"><b>LESSON 07　/　50분　/　15점</b><h2>재차단과 시간 만료</h2>두 번째 실험에서는 수동 해제 없이 기다린다. three가 새 연결 3개를 만들고 차단을 확인한다. expire는 최대 약 80초 동안 상태를 관찰한다.<pre>sudo bash lab.sh three &amp;&amp; sudo bash lab.sh expire
+sudo grep -E &#x27;Ban|Unban&#x27; /run/kz8/fail.log
+sudo python3 verify.py | tee decisions.json</pre><p><b>판정 과제　</b>두 번째 Ban부터 Unban까지 경과 시간을 구한다. 첫 번째 실험과 다른 해제 원인을 설명하고 .2와 .3의 HTTP 복구를 확인한다.</p><aside><b>지도 및 예상 답안</b><br>약 60초와 스케줄링 지연을 허용한다. 정상 순서는 Ban, Unban, Ban, Unban이고 입력 합계는 6건이다. nft 5분 만료는 장애 대비용이다. 5분 뒤 원소만 사라지면 정상 해제로 채점하지 않는다.</aside></section><section id="c8"><b>LESSON 08　/　50분　/　10점</b><h2>정리와 보고서</h2>선별한 증거만 남기고 전용 인스턴스와 네트워크를 제거한다. down은 실습 네임스페이스 안의 모든 프로세스를 종료하므로 해당 공간에서 다른 작업을 하지 않는다.<pre>sudo bash lab.sh status | tee final.txt
+sudo cat /run/kz8/events.log &gt; accepted.txt
+sudo grep -E &#x27;Ban|Unban&#x27; /run/kz8/fail.log &gt; timeline.txt
+sudo bash lab.sh down
+ip netns list
+test ! -e /run/kz8 &amp;&amp; echo CLEAN
+zip submission.zip worksheet.md decisions.json final.txt accepted.txt timeline.txt</pre><p><b>판정 과제　</b>worksheet.md 작성 후 압축한다. zip이 없으면 sudo apt install zip을 실행한다. 두 실습 공간이 사라졌는지 확인한다.</p><aside><b>지도 및 예상 답안</b><br>CLEAN과 네임스페이스 부재를 모두 확인한다. /run/kz8-saved.*/evidence는 재부팅 전까지 보관된다. 외부 서버 보호에는 해당 서버 또는 경로상 게이트웨이에서의 별도 정책이 필요하다.</aside></section><section><h2>오류를 분리하는 순서</h2><p><b>기동 실패</b>　sudo ip netns list와 sudo cat /run/kz8/fail.log를 확인한다. 권한 오류면 일반 컨테이너 대신 전체 Kali VM에서 실행한다. 기존 /run/kz8이 있으면 이전 조의 실행 여부를 먼저 확인한다.</p><p><b>notice.log 없음</b>　출력된 batch 폴더에서 capture.txt, in.pcap, out/http.log 순으로 점검한다. tcpdump -nn -r로 8088 요청이 있는지 본다. Docker 이미지를 미리 받아 둔다. -C는 가상 NIC의 체크섬 오프로딩을 고려한 실습 옵션이다.</p><p><b>이벤트 수 불일치</b>　원본의 note, proto, 주소와 ts를 확인한다. 시스템 시각이 바뀌거나 분석이 90초 이상 늦으면 거부된다. 원본을 재입력하지 않는다.</p><p><b>Ban인데 접속 성공</b>　sudo ip netns exec kz8s nft list table ip zk8로 원소와 카운터를 조회한다. action 오류는 fail.log에서 확인한다. 두 IP 모두 실패하면 HTTP 프로세스와 veth부터 점검한다.</p><p><b>재실행</b>　실습 전용 공간인지 확인하고 sudo bash lab.sh down 후 up부터 시작한다. 호스트 nft flush ruleset은 사용하지 않는다.</p></section><section><h2>교수자 시연과 채점</h2>새 상태에서 아래 명령을 사용한다. 단계별 수업 전에는 down으로 초기화한다. 검사기는 입력량과 순서를 확인한다. 해제 원인과 실제 통신은 시각 및 터미널 출력으로 따로 평가한다.<pre>set -o pipefail
+sudo bash lab.sh demo 2&gt;&amp;1 | tee demo.txt
+sudo python3 verify.py
+sudo bash lab.sh down</pre>차시별 배점의 절반은 명령과 증거, 나머지는 해석에 배정한다. 차단 기록만 제시하고 대조군이 없으면 5차시 증거 점수를 보류한다. 실제 결과를 예상 예시와 구분한다.</section><footer><a href="https://docs.zeek.org/en/current/frameworks/notice.html">Zeek Notice</a>　<a href="https://manpages.debian.org/trixie/fail2ban/jail.conf.5.en.html">jail.conf</a>　<a href="https://manpages.debian.org/trixie/fail2ban/fail2ban-client.1.en.html">Fail2ban client</a>　<a href="https://wiki.nftables.org/wiki-nftables/index.php/Sets">nftables sets</a></footer></html>
